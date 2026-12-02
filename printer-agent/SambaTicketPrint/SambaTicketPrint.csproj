@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  printer-agent/SambaTicketPrint/SambaTicketPrint.csproj
+
+  CHANGELOG
+  2026-11-30: Criado. Projeto do serviço local de impressão do SambaTicket
+  (instalado por "SambaTicket Impressão.exe").
+  - Alvo net10.0-windows: .NET 10 é LTS, com suporte até 14/11/2028 (.NET 8 e
+    9 terminam em 10/11/2026). O sufixo -windows é necessário para
+    System.Drawing.Printing.
+  - Roda como processo do usuário (iniciado no logon), não como Windows
+    Service: serviços rodam na sessão 0 e não enxergam impressoras
+    instaladas por usuário nem de rede.
+  - Web SDK (Kestrel) para a API HTTP em 127.0.0.1. OutputType WinExe: sem
+    janela de console.
+  - Publicação em um único .exe, self-contained, win-x64: o computador do
+    tenant não precisa ter o .NET instalado.
+  - PublishTrimmed desligado de propósito: Kestrel e System.Text.Json usam
+    reflexão, e o corte (trimming) pode quebrar a API em tempo de execução.
+  - EnableWindowsTargeting permite compilar e publicar a partir do Linux.
+  - InvariantGlobalization: não depende do ICU do Windows; o serviço só
+    imprime texto já pronto (ASCII/Unicode), sem regras de cultura.
+  - Única dependência de pacote: System.Drawing.Common (GDI+, impressão pelo
+    driver). Status da impressora será lido via winspool (P/Invoke), sem
+    pacote extra.
+
+  Publicar (a partir de printer-agent/SambaTicketPrint):
+    dotnet publish -c Release -o ../publish
+-->
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>SambaTicketPrint</AssemblyName>
+    <RootNamespace>SambaTicketPrint</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+
+    <Product>SambaTicket Impressao</Product>
+    <Company>SambaTicket</Company>
+    <Description>Servico local de impressao de comandas do SambaTicket</Description>
+    <Version>1.0.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <PublishTrimmed>false</PublishTrimmed>
+
+    <ServerGarbageCollector>false</ServerGarbageCollector>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.Drawing.Common" Version="10.0.0" />
+  </ItemGroup>
+
+</Project>

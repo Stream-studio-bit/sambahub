@@ -1,0 +1,159 @@
+# .github/workflows/printer-agent.yml
+#
+# CHANGELOG
+# 2026-11-30: Criado. Compila o serviço de impressão do SambaTicket e gera o
+# instalador "SambaTicket Impressão.exe" numa máquina Windows do GitHub
+# (gratuita), para quem não tem Windows.
+# - Quando roda: manualmente (Actions > Instalador de impressão > Run workflow)
+#   e a cada push que mude printer-agent/ ou este arquivo.
+# - Passos: publica o SambaTicketPrint.exe (.NET 10), faz um teste rápido do
+#   serviço REAL no Windows (comandos, API local, CORS, recusa de origem
+#   estranha), instala o Inno Setup, compila o instalador e guarda os dois
+#   arquivos como "artifacts" (30 dias).
+# - O teste rápido NÃO imprime (a máquina do GitHub não tem impressora térmica);
+#   ele confirma que a leitura de impressoras do Windows roda sem erro e que as
+#   rotas respondem JSON como o contrato do Program.cs.
+# - Baixar o resultado: Actions > execução > Artifacts >
+#   SambaTicket-Impressao-instalador (zip com o .exe).
+
+name: Instalador de impressão
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'printer-agent/**'
+      - '.github/workflows/printer-agent.yml'
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v4
+
+      - name: Instalar o .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Publicar o serviço (SambaTicketPrint.exe)
+        run: dotnet publish printer-agent/SambaTicketPrint -c Release -o printer-agent/publish
+
+      - name: Teste rápido do serviço no Windows
+        run: |
+          $exe = (Resolve-Path 'printer-agent/publish/SambaTicketPrint.exe').Path
+          $base = 'http://127.0.0.1:47631'
+          $origin = 'https://sambaticket.web.app'
+
+          function Invoke-Agent([string]$arguments) {
+            $process = Start-Process -FilePath $exe -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
+            return $process.ExitCode
+          }
+
+          function Expect($name, $actual, $expected) {
+            if ($actual -ne $expected) { throw "FALHOU: $name (esperado '$expected', veio '$actual')" }
+            Write-Host "OK  $name"
+          }
+
+          function Call($method, $path, $originHeader, $body, $contentType) {
+            $headers = @{}
+            if ($originHeader) { $headers['Origin'] = $originHeader }
+            $params = @{ Uri = "$base$path"; Method = $method; Headers = $headers; SkipHttpErrorCheck = $true }
+            if ($body) { $params['Body'] = $body; $params['ContentType'] = $contentType }
+            return Invoke-WebRequest @params
+          }
+
+          # 1) Comandos de linha de comando (os mesmos que o instalador usa).
+          Expect '--version (código de saída)' (Invoke-Agent "--version --out `"$PWD\version.txt`"") 0
+          Write-Host "Versão: $((Get-Content version.txt -Raw).Trim())"
+
+          Expect '--list-printers (código de saída)' (Invoke-Agent "--list-printers --out `"$PWD\printers.txt`"") 0
+          Write-Host 'Impressoras vistas pelo Windows desta máquina (1ª linha = padrão):'
+          Get-Content printers.txt | ForEach-Object { Write-Host "  [$_]" }
+
+          Expect '--test-print sem impressora (código 3)' (Invoke-Agent '--test-print --station kitchen') 3
+          Expect 'comando desconhecido (código 1)' (Invoke-Agent '--abc') 1
+
+          # 2) Serviço de verdade, com a API local.
+          $agent = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden
+          $up = $false
+          for ($i = 0; $i -lt 40; $i++) {
+            try { Invoke-RestMethod "$base/health" | Out-Null; $up = $true; break } catch { Start-Sleep -Seconds 1 }
+          }
+          if (-not $up) {
+            Get-Content "$env:LOCALAPPDATA\SambaTicket\agent.log" -ErrorAction SilentlyContinue
+            throw 'FALHOU: o serviço não respondeu em 40 segundos'
+          }
+
+          $r = Call 'GET' '/health' $null $null $null
+          Expect 'health sem Origin responde 200' $r.StatusCode 200
+          Expect 'health sem Origin é só o mínimo' (($r.Content | ConvertFrom-Json).port) $null
+
+          $r = Call 'GET' '/health' $origin $null $null
+          Expect 'health com Origin permitida responde 200' $r.StatusCode 200
+          Expect 'health devolve a porta' (($r.Content | ConvertFrom-Json).port) 47631
+          Expect 'CORS devolve a origem' ($r.Headers['Access-Control-Allow-Origin'] | Select-Object -First 1) $origin
+
+          $r = Call 'GET' '/health' 'https://evil.example' $null $null
+          Expect 'origem estranha é recusada (403)' $r.StatusCode 403
+
+          $r = Call 'GET' '/printers' $null $null $null
+          Expect '/printers sem Origin é recusada (403)' $r.StatusCode 403
+
+          $r = Call 'GET' '/printers' $origin $null $null
+          Expect '/printers com Origin permitida responde 200' $r.StatusCode 200
+
+          $r = Call 'OPTIONS' '/print' $origin $null $null
+          Expect 'preflight responde 204' $r.StatusCode 204
+
+          $job = '{"jobId":"smoke-1","station":"kitchen","paperMm":80,"columns":48,"lines":["teste"]}'
+          $r = Call 'POST' '/print' $origin $job 'application/json'
+          Expect 'print sem impressora configurada (409)' $r.StatusCode 409
+          Expect 'print sem impressora: código do erro' (($r.Content | ConvertFrom-Json).error) 'station_not_configured'
+
+          $r = Call 'POST' '/print' $origin '{"jobId":"x","station":"abc"}' 'application/json'
+          Expect 'estação inválida (400)' $r.StatusCode 400
+
+          $r = Call 'POST' '/print' $origin $job 'text/plain'
+          Expect 'POST que não é JSON (415)' $r.StatusCode 415
+
+          Stop-Process -Id $agent.Id -Force
+          Write-Host 'Teste rápido concluído sem falhas.'
+
+      - name: Mostrar o log do serviço
+        if: always()
+        run: |
+          $log = "$env:LOCALAPPDATA\SambaTicket\agent.log"
+          if (Test-Path $log) { Get-Content $log } else { Write-Host 'agent.log não foi criado.' }
+
+      - name: Instalar o Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Compilar o instalador
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc 'printer-agent\installer\SambaTicketImpressao.iss'
+          if ($LASTEXITCODE -ne 0) { throw "ISCC falhou ($LASTEXITCODE)" }
+          Get-ChildItem printer-agent\dist | Select-Object Name, Length
+
+      - name: Guardar o instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: SambaTicket-Impressao-instalador
+          path: printer-agent/dist/*.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Guardar o serviço (para diagnóstico)
+        uses: actions/upload-artifact@v4
+        with:
+          name: SambaTicketPrint-servico
+          path: printer-agent/publish/SambaTicketPrint.exe
+          if-no-files-found: error
+          retention-days: 30
