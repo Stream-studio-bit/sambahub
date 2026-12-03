@@ -1,6 +1,19 @@
 # .github/workflows/printer-agent.yml
 #
 # CHANGELOG
+# 2026-12-02: Publica o instalador numa Release fixa do GitHub.
+# - O Firebase Hosting no plano Spark proíbe arquivos executáveis ("Executable
+#   files are forbidden on the Spark billing plan"), então o .exe não pode ser
+#   hospedado em apps/sambahub/web/downloads. Agora, a cada execução na branch
+#   main, o instalador é enviado como SambaTicket-Impressao.exe para a release
+#   "impressao-latest" (marcada como pré-lançamento para não virar a "Latest" do
+#   repositório). Link público e estável (repositório público):
+#   https://github.com/Stream-studio-bit/sambahub/releases/download/impressao-latest/SambaTicket-Impressao.exe
+#   O site redireciona /downloads/SambaTicket-Impressao.exe para esse link
+#   (firebase.json, redirects), sem recompilar o app.
+# - permissions: contents: write (necessário para criar/atualizar a release).
+# - A release é criada na primeira execução e depois só troca o arquivo
+#   (--clobber) e a nota (commit de origem).
 # 2026-11-30: Criado. Compila o serviço de impressão do SambaTicket e gera o
 # instalador "SambaTicket Impressão.exe" numa máquina Windows do GitHub
 # (gratuita), para quem não tem Windows.
@@ -24,6 +37,9 @@ on:
     paths:
       - 'printer-agent/**'
       - '.github/workflows/printer-agent.yml'
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -149,6 +165,26 @@ jobs:
           path: printer-agent/dist/*.exe
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publicar o instalador na release fixa (impressao-latest)
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $built = Get-ChildItem printer-agent\dist -Filter *.exe | Select-Object -First 1
+          if (-not $built) { throw 'Nenhum instalador em printer-agent\dist' }
+          $asset = Join-Path $built.DirectoryName 'SambaTicket-Impressao.exe'
+          Copy-Item $built.FullName $asset -Force
+
+          gh release view impressao-latest --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create impressao-latest --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --title 'SambaTicket Impressão (instalador atual)' --notes 'Instalador do serviço local de impressão.'
+            if ($LASTEXITCODE -ne 0) { throw 'Falha ao criar a release' }
+          }
+          gh release upload impressao-latest $asset --repo $env:GITHUB_REPOSITORY --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao enviar o instalador para a release' }
+          gh release edit impressao-latest --repo $env:GITHUB_REPOSITORY --notes "Instalador do serviço local de impressão. Gerado do commit $env:GITHUB_SHA."
+          Write-Host "Publicado: https://github.com/$env:GITHUB_REPOSITORY/releases/download/impressao-latest/SambaTicket-Impressao.exe"
 
       - name: Guardar o serviço (para diagnóstico)
         uses: actions/upload-artifact@v4
