@@ -1,6 +1,19 @@
 # .github/workflows/printer-agent.yml
 #
 # CHANGELOG
+# 2026-12-03: Teste de impressão bruta (ESC/POS) sem hardware.
+# - Novo passo "Teste de impressão bruta": cria no Windows do GitHub uma
+#   impressora "Generic / Text Only" ligada a um ARQUIVO (porta local), imprime
+#   em modo raw e confere, byte a byte, o que a "impressora" recebeu: ESC @ no
+#   início, o texto com os espaços preservados, acentos trocados por letra simples
+#   e o comando de corte no fim (GS V 0 no padrão, GS V 66 0 com
+#   --cut partial-feed, avanço de 3 linhas com --cut none). Faz também o caminho
+#   completo pela API (POST /print) e mostra, só para informação, como o modo
+#   "driver" entrega o mesmo cupom (evidência do defeito visto em produção).
+# - O passo usa continue-on-error: se o Windows do GitHub não permitir criar a
+#   impressora, o instalador ainda é gerado e publicado; o erro aparece no log.
+# - O teste rápido ganhou verificações de printMode/cutMode no /health e de
+#   --mode/--cut inválidos (código de saída 1).
 # 2026-12-02: Publica o instalador numa Release fixa do GitHub.
 # - O Firebase Hosting no plano Spark proíbe arquivos executáveis ("Executable
 #   files are forbidden on the Spark billing plan"), então o .exe não pode ser
@@ -95,6 +108,8 @@ jobs:
 
           Expect '--test-print sem impressora (código 3)' (Invoke-Agent '--test-print --station kitchen') 3
           Expect 'comando desconhecido (código 1)' (Invoke-Agent '--abc') 1
+          Expect '--mode inválido (código 1)' (Invoke-Agent '--write-config --mode xyz') 1
+          Expect '--cut inválido (código 1)' (Invoke-Agent '--write-config --cut xyz') 1
 
           # 2) Serviço de verdade, com a API local.
           $agent = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden
@@ -114,6 +129,8 @@ jobs:
           $r = Call 'GET' '/health' $origin $null $null
           Expect 'health com Origin permitida responde 200' $r.StatusCode 200
           Expect 'health devolve a porta' (($r.Content | ConvertFrom-Json).port) 47631
+          Expect 'health devolve o modo de impressão' (($r.Content | ConvertFrom-Json).printMode) 'raw'
+          Expect 'health devolve o comando de corte' (($r.Content | ConvertFrom-Json).cutMode) 'full'
           Expect 'CORS devolve a origem' ($r.Headers['Access-Control-Allow-Origin'] | Select-Object -First 1) $origin
 
           $r = Call 'GET' '/health' 'https://evil.example' $null $null
@@ -141,6 +158,124 @@ jobs:
 
           Stop-Process -Id $agent.Id -Force
           Write-Host 'Teste rápido concluído sem falhas.'
+
+      - name: Teste de impressão bruta (impressora de teste Generic / Text Only)
+        continue-on-error: true
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path 'printer-agent/publish/SambaTicketPrint.exe').Path
+          $base = 'http://127.0.0.1:47631'
+          $origin = 'https://sambaticket.web.app'
+          $dir = Join-Path $env:RUNNER_TEMP 'rawtest'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $portFile = Join-Path $dir 'out.prn'
+
+          function Expect($name, $actual, $expected) {
+            if ($actual -ne $expected) { throw "FALHOU: $name (esperado '$expected', veio '$actual')" }
+            Write-Host "OK  $name"
+          }
+
+          function Invoke-Agent([string]$arguments) {
+            $process = Start-Process -FilePath $exe -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
+            return $process.ExitCode
+          }
+
+          function Hex($bytes) { return (($bytes | ForEach-Object { '{0:X2}' -f $_ }) -join ' ') }
+
+          function Read-Bytes($path) {
+            $stream = [System.IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+            try {
+              $memory = New-Object System.IO.MemoryStream
+              $stream.CopyTo($memory)
+              return ,$memory.ToArray()
+            } finally { $stream.Dispose() }
+          }
+
+          function Wait-Bytes($path, $seconds) {
+            for ($i = 0; $i -lt ($seconds * 2); $i++) {
+              if (Test-Path $path) {
+                Start-Sleep -Milliseconds 700
+                $bytes = Read-Bytes $path
+                if ($bytes.Length -gt 0) { return ,$bytes }
+              }
+              Start-Sleep -Milliseconds 500
+            }
+            throw "A impressora de teste não gravou nada em $path"
+          }
+
+          function Reset-Port {
+            Remove-Item $portFile -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 1
+          }
+
+          # Impressora de teste: driver "Generic / Text Only" (o mais simples, sem
+          # comando de corte) ligada a um arquivo. O que o serviço enviar em modo
+          # bruto aparece byte a byte nesse arquivo.
+          Start-Service Spooler -ErrorAction SilentlyContinue
+          if (-not (Get-PrinterDriver -Name 'Generic / Text Only' -ErrorAction SilentlyContinue)) {
+            Add-PrinterDriver -Name 'Generic / Text Only'
+          }
+          Add-PrinterPort -Name $portFile
+          Add-Printer -Name 'SmokeRaw' -DriverName 'Generic / Text Only' -PortName $portFile
+          Get-Printer -Name 'SmokeRaw' | Format-List Name, DriverName, PortName, PrinterStatus
+
+          # A) Comando de teste, modo raw, corte padrão (full = ESC d 6 + GS V 0).
+          Reset-Port
+          Expect 'test-print raw/full (código de saída)' (Invoke-Agent '--test-print --station kitchen --printer SmokeRaw --paper 80') 0
+          $bytes = Wait-Bytes $portFile 30
+          Write-Host "Bytes recebidos pela impressora de teste: $($bytes.Length)"
+          $text = [System.Text.Encoding]::Latin1.GetString($bytes)
+          Expect 'começa com ESC @' (Hex ($bytes[0..1])) '1B 40'
+          Expect 'texto com espaços preservados' ($text.Contains('Estacao: COZINHA')) $true
+          Expect 'termina com avanço de 6 linhas e GS V 0' (Hex ($bytes[($bytes.Length - 6)..($bytes.Length - 1)])) '1B 64 06 1D 56 00'
+
+          # B) Outros comandos de corte.
+          Reset-Port
+          Expect 'test-print --cut partial-feed (código de saída)' (Invoke-Agent '--test-print --station kitchen --printer SmokeRaw --cut partial-feed') 0
+          $bytes = Wait-Bytes $portFile 30
+          Expect 'termina com GS V 66 0' (Hex ($bytes[($bytes.Length - 4)..($bytes.Length - 1)])) '1D 56 42 00'
+
+          Reset-Port
+          Expect 'test-print --cut none (código de saída)' (Invoke-Agent '--test-print --station kitchen --printer SmokeRaw --cut none') 0
+          $bytes = Wait-Bytes $portFile 30
+          Expect 'sem corte: termina só com avanço de 3 linhas' (Hex ($bytes[($bytes.Length - 3)..($bytes.Length - 1)])) '1B 64 03'
+
+          # C) Caminho completo pela API (como o dashboard faz): POST /print.
+          Reset-Port
+          Expect 'write-config grava a impressora da cozinha' (Invoke-Agent '--write-config --kitchen SmokeRaw --bar ""') 0
+          $agent = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden
+          $up = $false
+          for ($i = 0; $i -lt 40; $i++) {
+            try { Invoke-RestMethod "$base/health" | Out-Null; $up = $true; break } catch { Start-Sleep -Seconds 1 }
+          }
+          if (-not $up) { throw 'FALHOU: o serviço não respondeu em 40 segundos' }
+
+          $job = '{"jobId":"raw-e2e-1","station":"kitchen","paperMm":80,"columns":48,"lines":["PEDIDO 42","  recuo com espacos","Por\u00e7\u00e3o a\u00e7\u00e3o"]}'
+          $r = Invoke-WebRequest -Uri "$base/print" -Method Post -Headers @{ Origin = $origin } -ContentType 'application/json' -Body $job -SkipHttpErrorCheck
+          Write-Host "Resposta do /print: $($r.StatusCode) $($r.Content)"
+          Expect 'POST /print em modo raw responde 200' $r.StatusCode 200
+          $bytes = Wait-Bytes $portFile 30
+          $text = [System.Text.Encoding]::Latin1.GetString($bytes)
+          Expect 'recuo com espaços preservado' ($text.Contains("`n  recuo com espacos`n")) $true
+          Expect 'acentos viram letra simples' ($text.Contains('Porcao acao')) $true
+          Expect 'POST /print termina com GS V 0' (Hex ($bytes[($bytes.Length - 3)..($bytes.Length - 1)])) '1D 56 00'
+          Stop-Process -Id $agent.Id -Force
+
+          # D) Só informação: como o modo "driver" entrega o mesmo cupom.
+          Reset-Port
+          Remove-Item "$env:LOCALAPPDATA\SambaTicket\config.json" -Force -ErrorAction SilentlyContinue
+          $code = Invoke-Agent '--test-print --station kitchen --printer SmokeRaw --mode driver'
+          Write-Host "Modo driver: código de saída $code"
+          try {
+            $bytes = Wait-Bytes $portFile 30
+            Write-Host 'Modo driver: o que a impressora de teste recebeu (texto):'
+            Write-Host ([System.Text.Encoding]::Latin1.GetString($bytes))
+            Write-Host "Modo driver: contém comando de corte GS V? $((Hex $bytes).Contains('1D 56'))"
+          } catch {
+            Write-Host "Modo driver: $($_.Exception.Message)"
+          }
+
+          Write-Host 'Teste de impressão bruta concluído sem falhas.'
 
       - name: Mostrar o log do serviço
         if: always()
