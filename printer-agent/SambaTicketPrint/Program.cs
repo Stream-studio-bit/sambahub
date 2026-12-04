@@ -1,6 +1,14 @@
 // printer-agent/SambaTicketPrint/Program.cs
 //
 // CHANGELOG
+// 2026-12-03 (3): Modo de impressão e corte vindos do config.json.
+// - /print lê printMode (raw ou driver) e cutMode do config.json a cada comanda
+//   (o ConfigCache relê o arquivo quando ele muda, sem reiniciar) e os passa ao
+//   TicketPrinter por PrintOptions. O padrão é raw com corte full.
+// - agent.log: a linha de início e as de impressão (ok e falha) trazem
+//   mode=... cut=..., para diagnosticar por que um cupom não cortou.
+// - GET /health (origem permitida) devolve também printMode e cutMode.
+// - Contrato de /print e códigos de erro inalterados.
 // 2026-11-30 (2): Corrigido o aviso ASP0016 do build. As rotas /health e /print
 // eram lambdas (HttpContext) => Task<IResult>, que o ASP.NET trata como
 // RequestDelegate e DESCARTA o IResult: a resposta sairia vazia, sem JSON.
@@ -139,7 +147,9 @@ public static class Program
             app.MapGet("/printers", PrintersAsync);
             app.MapPost("/print", print);
 
-            AgentLog.Info($"Iniciado v{Cli.AppVersion} em 127.0.0.1:{config.Port}.");
+            AgentLog.Info(
+                $"Iniciado v{Cli.AppVersion} em 127.0.0.1:{config.Port} "
+                + $"(modo={config.PrintMode}, corte={config.CutMode}).");
             await app.RunAsync();
             AgentLog.Info("Encerrado.");
             return 0;
@@ -176,6 +186,8 @@ public static class Program
             ok = true,
             version = Cli.AppVersion,
             port = config.Port,
+            printMode = config.PrintMode,
+            cutMode = config.CutMode,
             stations,
         });
     }
@@ -204,7 +216,8 @@ public static class Program
         if (station == null) return Fail(400, "invalid_station", "Estação inválida.");
         request.Station = station;
 
-        var printer = cache.Get().PrinterFor(station);
+        var config = cache.Get();
+        var printer = config.PrinterFor(station);
         if (printer == null)
         {
             return Fail(409, "station_not_configured", "A estação não tem impressora configurada.");
@@ -223,20 +236,27 @@ public static class Program
             return Fail(409, "printer_unavailable", $"Impressora indisponível ({info.State}).", info.State);
         }
 
-        var result = await TicketPrinter.PrintAsync(printer, request, context.RequestAborted);
+        var options = new PrintOptions(config.PrintMode, config.CutMode);
+        var result = await TicketPrinter.PrintAsync(
+            printer,
+            request,
+            context.RequestAborted,
+            options);
         var origin = context.Items[OriginGuard.OriginKey] as string;
 
         if (result.Ok)
         {
             AgentLog.Info(
                 $"Impressão {(result.Duplicate ? "repetida (ignorada)" : "enviada")}: "
-                + $"station={station} printer={printer} job={request.JobId} origin={origin}");
+                + $"station={station} printer={printer} job={request.JobId} origin={origin} "
+                + $"mode={options.PrintMode} cut={options.CutMode}");
             return Results.Json(new { ok = true, duplicate = result.Duplicate, station, printer });
         }
 
         AgentLog.Warn(
             $"Impressão falhou ({result.ErrorCode}): station={station} printer={printer} "
-            + $"job={request.JobId} origin={origin} {result.Message}");
+            + $"job={request.JobId} origin={origin} mode={options.PrintMode} cut={options.CutMode} "
+            + $"{result.Message}");
 
         var status = result.ErrorCode switch
         {

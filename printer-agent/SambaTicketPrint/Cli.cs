@@ -1,6 +1,14 @@
 // printer-agent/SambaTicketPrint/Cli.cs
 //
 // CHANGELOG
+// 2026-12-03: Modo de impressão e corte nos comandos.
+// - --write-config ganha --mode raw|driver e --cut <modo> (full, partial,
+//   full-feed, partial-feed, esc-m, none): gravam printMode e cutMode no
+//   config.json. Valor inválido: código de saída 1.
+// - --test-print passa a usar o modo e o corte do config.json (padrão raw +
+//   full, igual ao serviço) e aceita --mode e --cut para testar uma variação
+//   sem mexer na configuração. O botão "Testar" do instalador, que roda antes de
+//   existir config, usa o padrão: ESC/POS direto com corte.
 // 2026-11-30: Criado. Comandos de linha de comando do SambaTicketPrint.exe,
 // usados pelo instalador (e para diagnóstico). Sem argumentos o programa
 // sobe o serviço (Program.cs); com um argumento que começa com "--" ele
@@ -14,10 +22,12 @@
 //         1ª linha: impressora padrão do Windows (vazia se não houver);
 //         demais linhas: nome real de cada impressora instalada.
 //     --write-config [--kitchen <nome>] [--bar <nome>] [--origin <https://...>]
+//                    [--mode raw|driver] [--cut <modo>]
 //         grava o config.json. Nome vazio limpa a impressora da estação. O
 //         nome precisa existir no Windows (usa a grafia instalada).
 //     --test-print [--station kitchen|bar|combined] [--printer <nome>]
-//                  [--paper 58|80] [--columns <n>]
+//                  [--paper 58|80] [--columns <n>] [--mode raw|driver]
+//                  [--cut <modo>]
 //         imprime a comanda de teste. Sem --printer usa a impressora da
 //         estação no config.json; com --printer não precisa de config (botão
 //         "Testar impressão" do instalador, antes de gravar).
@@ -173,6 +183,28 @@ public static class Cli
             if (!config.AllowedOrigins.Contains(origin)) config.AllowedOrigins.Add(origin);
         }
 
+        if (options.TryGetValue("mode", out var rawMode))
+        {
+            var mode = PrintModes.Parse(rawMode);
+            if (mode == null)
+            {
+                output.AppendLine($"ERRO usage: --mode deve ser raw ou driver ({rawMode}).");
+                return ExitUsage;
+            }
+            config.PrintMode = mode;
+        }
+
+        if (options.TryGetValue("cut", out var rawCut))
+        {
+            var cut = CutModes.Parse(rawCut);
+            if (cut == null)
+            {
+                output.AppendLine($"ERRO usage: --cut inválido ({rawCut}). Use full, partial, full-feed, partial-feed, esc-m ou none.");
+                return ExitUsage;
+            }
+            config.CutMode = cut;
+        }
+
         ConfigStore.Save(config);
         output.AppendLine("OK");
         return ExitOk;
@@ -229,6 +261,32 @@ public static class Cli
             return ExitUsage;
         }
 
+        var stored = ConfigStore.Load(out _);
+
+        var printMode = stored.PrintMode;
+        if (options.TryGetValue("mode", out var rawMode))
+        {
+            var parsedMode = PrintModes.Parse(rawMode);
+            if (parsedMode == null)
+            {
+                output.AppendLine($"ERRO usage: --mode deve ser raw ou driver ({rawMode}).");
+                return ExitUsage;
+            }
+            printMode = parsedMode;
+        }
+
+        var cutMode = stored.CutMode;
+        if (options.TryGetValue("cut", out var rawCut))
+        {
+            var parsedCut = CutModes.Parse(rawCut);
+            if (parsedCut == null)
+            {
+                output.AppendLine($"ERRO usage: --cut inválido ({rawCut}). Use full, partial, full-feed, partial-feed, esc-m ou none.");
+                return ExitUsage;
+            }
+            cutMode = parsedCut;
+        }
+
         string? printer = null;
         if (options.TryGetValue("printer", out var rawPrinter) && !string.IsNullOrWhiteSpace(rawPrinter))
         {
@@ -236,7 +294,7 @@ public static class Cli
         }
         else
         {
-            printer = ConfigStore.Load(out _).PrinterFor(station);
+            printer = stored.PrinterFor(station);
         }
 
         if (printer == null)
@@ -254,7 +312,11 @@ public static class Cli
             Lines = TicketPrinter.BuildTestLines(StationLabel(station), printer, columns),
         };
 
-        var result = await TicketPrinter.PrintAsync(printer, request);
+        var result = await TicketPrinter.PrintAsync(
+            printer,
+            request,
+            CancellationToken.None,
+            new PrintOptions(printMode, cutMode));
         if (result.Ok)
         {
             output.AppendLine("OK");
@@ -311,8 +373,9 @@ public static class Cli
         output.AppendLine("Uso:");
         output.AppendLine("  SambaTicketPrint.exe --version");
         output.AppendLine("  SambaTicketPrint.exe --list-printers --out <arquivo>");
-        output.AppendLine("  SambaTicketPrint.exe --write-config [--kitchen <nome>] [--bar <nome>] [--origin <https://...>]");
-        output.AppendLine("  SambaTicketPrint.exe --test-print [--station kitchen|bar|combined] [--printer <nome>] [--paper 58|80] [--columns <n>]");
+        output.AppendLine("  SambaTicketPrint.exe --write-config [--kitchen <nome>] [--bar <nome>] [--origin <https://...>] [--mode raw|driver] [--cut <modo>]");
+        output.AppendLine("  Modos de corte: full, partial, full-feed, partial-feed, esc-m, none.");
+        output.AppendLine("  SambaTicketPrint.exe --test-print [--station kitchen|bar|combined] [--printer <nome>] [--paper 58|80] [--columns <n>] [--mode raw|driver] [--cut <modo>]");
         output.AppendLine("  Todos aceitam --out <arquivo> para gravar a mensagem.");
     }
 

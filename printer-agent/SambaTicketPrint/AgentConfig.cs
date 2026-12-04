@@ -1,6 +1,15 @@
 // printer-agent/SambaTicketPrint/AgentConfig.cs
 //
 // CHANGELOG
+// 2026-12-03: Novos campos printMode e cutMode no config.json.
+// - printMode: "raw" (padrão) envia ESC/POS direto à fila da impressora
+//   (RawPrinter.cs), com o comando de corte; "driver" desenha pelo driver do
+//   Windows (TicketPrinter, GDI). O padrão passou a ser raw porque, no teste em
+//   produção (V320L, 80 mm), o caminho do driver perdeu os espaços e não cortou.
+// - cutMode: comando de corte do modo raw (CutModes: full, partial, full-feed,
+//   partial-feed, esc-m, none). Padrão: full.
+// - Arquivo antigo sem esses campos continua valendo: ganha os padrões. Valor
+//   desconhecido volta ao padrão. version continua 1 (mudança só aditiva).
 // 2026-11-30: Criado. Configuração do serviço local de impressão.
 // - AgentPaths: pasta de dados do serviço (%LOCALAPPDATA%\SambaTicket), com
 //   config.json e agent.log. Por usuário, sem exigir administrador.
@@ -54,6 +63,22 @@ public static class Stations
         };
 }
 
+/// <summary>Modos de impressão aceitos (valor de "printMode" no config.json).</summary>
+public static class PrintModes
+{
+    public const string Raw = "raw";
+    public const string Driver = "driver";
+
+    /// <summary>Modo normalizado, ou null se o valor não for aceito.</summary>
+    public static string? Parse(string? value) =>
+        value?.Trim().ToLowerInvariant() switch
+        {
+            Raw => Raw,
+            Driver => Driver,
+            _ => null,
+        };
+}
+
 /// <summary>Conteúdo do config.json.</summary>
 public sealed class AgentConfig
 {
@@ -69,6 +94,12 @@ public sealed class AgentConfig
 
     /// <summary>Nome real da impressora da copa no Windows.</summary>
     public string? BarPrinter { get; set; }
+
+    /// <summary>raw (ESC/POS direto, padrão) ou driver (desenho pelo driver).</summary>
+    public string PrintMode { get; set; } = PrintModes.Raw;
+
+    /// <summary>Comando de corte do modo raw (ver CutModes). Padrão: full.</summary>
+    public string CutMode { get; set; } = CutModes.Full;
 
     /// <summary>Origens (https://dominio) autorizadas a chamar a API.</summary>
     public List<string> AllowedOrigins { get; set; } = new() { DefaultOrigin };
@@ -174,6 +205,8 @@ public static class ConfigStore
 
         config.KitchenPrinter = Trimmed(config.KitchenPrinter);
         config.BarPrinter = Trimmed(config.BarPrinter);
+        config.PrintMode = PrintModes.Parse(config.PrintMode) ?? PrintModes.Raw;
+        config.CutMode = CutModes.Parse(config.CutMode) ?? CutModes.Full;
 
         var origins = new List<string> { AgentConfig.DefaultOrigin };
         foreach (var raw in config.AllowedOrigins ?? new List<string>())

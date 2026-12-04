@@ -1,6 +1,17 @@
 // printer-agent/SambaTicketPrint/TicketPrinter.cs
 //
 // CHANGELOG
+// 2026-12-03: Dois modos de impressão: raw (padrão) e driver.
+// - raw: RawPrinter.Print() envia ESC/POS direto à fila da impressora, com o
+//   comando de corte (cutMode). Corrige o que apareceu no teste em produção
+//   (V320L, 80 mm): pelo desenho do driver os espaços sumiram e a guilhotina não
+//   cortou.
+// - driver: o desenho em GDI+ de antes (PrintViaDriver), para impressoras que
+//   não falam ESC/POS e têm driver gráfico próprio.
+// - PrintOptions (printMode e cutMode, vindos do config.json): novo parâmetro
+//   OPCIONAL no fim de PrintAsync; sem ele vale raw + corte full. As chamadas
+//   antigas continuam compilando. Validação, fila, duplicidade, prazos e códigos
+//   de erro inalterados.
 // 2026-11-30: Criado. Imprime uma comanda (linhas de texto de colunas fixas,
 // as mesmas do estilo "texto" do app) em UMA impressora, escolhida pelo NOME
 // REAL do Windows, passando pelo DRIVER (GDI+ / PrintDocument). Como o
@@ -61,6 +72,13 @@ public sealed record PrintResult(
     string? Message = null,
     bool Duplicate = false);
 
+/// <summary>Como imprimir: modo (raw ou driver) e comando de corte do modo raw.</summary>
+public sealed record PrintOptions(string PrintMode, string CutMode)
+{
+    /// <summary>Padrão: ESC/POS direto, corte total.</summary>
+    public static PrintOptions Default { get; } = new(PrintModes.Raw, CutModes.Full);
+}
+
 public static class TicketPrinter
 {
     private const int MaxLines = 400;
@@ -82,7 +100,8 @@ public static class TicketPrinter
     public static async Task<PrintResult> PrintAsync(
         string printerName,
         PrintRequest request,
-        CancellationToken cancellation = default)
+        CancellationToken cancellation = default,
+        PrintOptions? options = null)
     {
         var problem = Validate(request, out var lines);
         if (problem != null) return Fail("invalid_request", problem);
@@ -98,7 +117,7 @@ public static class TicketPrinter
                 return Fail("busy", "Fila de impressão ocupada.");
             }
 
-            var work = Task.Run(() => PrintNow(printerName, request, lines));
+            var work = Task.Run(() => PrintNow(printerName, request, lines, options ?? PrintOptions.Default));
             // A fila só é liberada quando o trabalho termina, mesmo se a espera abaixo estourar.
             _ = work.ContinueWith(_ => Gate.Release(), TaskScheduler.Default);
 
@@ -206,7 +225,23 @@ public static class TicketPrinter
     // Impressão (GDI+ / driver do Windows)
     // -----------------------------------------------------------------------
 
-    private static PrintResult PrintNow(string printerName, PrintRequest request, List<string> lines)
+    /// <summary>Escolhe o modo de impressão (raw ou driver).</summary>
+    private static PrintResult PrintNow(
+        string printerName,
+        PrintRequest request,
+        List<string> lines,
+        PrintOptions options)
+    {
+        if (options.PrintMode == PrintModes.Driver)
+        {
+            return PrintViaDriver(printerName, request, lines);
+        }
+
+        return RawPrinter.Print(printerName, lines, options.CutMode, DocumentName(request));
+    }
+
+    /// <summary>Desenha a comanda pelo driver do Windows (GDI+).</summary>
+    private static PrintResult PrintViaDriver(string printerName, PrintRequest request, List<string> lines)
     {
         try
         {
