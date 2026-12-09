@@ -1,6 +1,14 @@
 // printer-agent/SambaTicketPrint/AgentConfig.cs
 //
 // CHANGELOG
+// 2026-12-07: Terceira estação: cashier (Caixa), que imprime o pedido completo
+// com valores e soma.
+// - Stations.Cashier = "cashier"; aceita em Parse (API e linha de comando).
+// - cashierPrinter no config.json: nome real da impressora do caixa. Arquivo
+//   antigo sem o campo continua valendo (a estação fica sem impressora).
+// - ConfiguredStations lista, nesta ordem: kitchen, bar, cashier. PrinterFor
+//   ("cashier") devolve só a impressora do caixa. A estação combined NÃO usa a
+//   do caixa: segue sendo cozinha e, na falta dela, copa.
 // 2026-12-03: Novos campos printMode e cutMode no config.json.
 // - printMode: "raw" (padrão) envia ESC/POS direto à fila da impressora
 //   (RawPrinter.cs), com o comando de corte; "driver" desenha pelo driver do
@@ -51,6 +59,7 @@ public static class Stations
     public const string Kitchen = "kitchen";
     public const string Bar = "bar";
     public const string Combined = "combined";
+    public const string Cashier = "cashier";
 
     /// <summary>Estação normalizada, ou null se o valor não for aceito.</summary>
     public static string? Parse(string? value) =>
@@ -59,6 +68,7 @@ public static class Stations
             Kitchen => Kitchen,
             Bar => Bar,
             Combined => Combined,
+            Cashier => Cashier,
             _ => null,
         };
 }
@@ -95,6 +105,9 @@ public sealed class AgentConfig
     /// <summary>Nome real da impressora da copa no Windows.</summary>
     public string? BarPrinter { get; set; }
 
+    /// <summary>Nome real da impressora do caixa (pedido completo) no Windows.</summary>
+    public string? CashierPrinter { get; set; }
+
     /// <summary>raw (ESC/POS direto, padrão) ou driver (desenho pelo driver).</summary>
     public string PrintMode { get; set; } = PrintModes.Raw;
 
@@ -113,6 +126,7 @@ public sealed class AgentConfig
             var list = new List<string>(2);
             if (!string.IsNullOrWhiteSpace(KitchenPrinter)) list.Add(Stations.Kitchen);
             if (!string.IsNullOrWhiteSpace(BarPrinter)) list.Add(Stations.Bar);
+            if (!string.IsNullOrWhiteSpace(CashierPrinter)) list.Add(Stations.Cashier);
             return list;
         }
     }
@@ -125,6 +139,7 @@ public sealed class AgentConfig
     {
         Stations.Kitchen => Clean(KitchenPrinter),
         Stations.Bar => Clean(BarPrinter),
+        Stations.Cashier => Clean(CashierPrinter),
         Stations.Combined => Clean(KitchenPrinter) ?? Clean(BarPrinter),
         _ => null,
     };
@@ -205,6 +220,7 @@ public static class ConfigStore
 
         config.KitchenPrinter = Trimmed(config.KitchenPrinter);
         config.BarPrinter = Trimmed(config.BarPrinter);
+        config.CashierPrinter = Trimmed(config.CashierPrinter);
         config.PrintMode = PrintModes.Parse(config.PrintMode) ?? PrintModes.Raw;
         config.CutMode = CutModes.Parse(config.CutMode) ?? CutModes.Full;
 

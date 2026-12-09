@@ -1,6 +1,13 @@
 ﻿; printer-agent/installer/SambaTicketImpressao.iss
 ;
 ; CHANGELOG
+; 2026-12-07: Terceira impressora: CAIXA (pedido completo com valores e soma).
+; - Nova lista "Impressora do CAIXA" com botão Testar, ao lado de cozinha e
+;   copa. Cada uma pode ficar em "(não usar esta estação)"; pelo menos uma
+;   precisa ser escolhida. A mesma impressora pode servir a mais de uma estação.
+; - O instalador passa --cashier ao gravar o config.json (nome vazio limpa).
+; - A janela do assistente ficou 60 pixels mais alta e os campos foram
+;   reposicionados para caber as três listas.
 ; 2026-11-30: Criado. Instalador "SambaTicket Impressão.exe" (Inno Setup 6.3 ou
 ; superior, compilado no Windows ou via Wine/GitHub Actions).
 ; - Instala por usuário, sem administrador: programa e dados em
@@ -63,7 +70,7 @@ Name: "ptbr"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 
 [Messages]
 WelcomeLabel1=SambaTicket Impressão
-WelcomeLabel2=Este assistente instala o serviço que imprime as comandas da cozinha e da copa direto nas impressoras do Windows, com o corte automático do papel.%n%nVocê vai escolher as impressoras e testar cada uma. Clique em Avançar para continuar.
+WelcomeLabel2=Este assistente instala o serviço que imprime as comandas da cozinha, da copa e o pedido completo do caixa direto nas impressoras do Windows, com o corte automático do papel.%n%nVocê vai escolher as impressoras e testar cada uma. Clique em Avançar para continuar.
 
 [Tasks]
 Name: "desktopicon"; Description: "Criar um atalho do SambaTicket na área de trabalho"
@@ -107,6 +114,7 @@ var
   PrinterPage: TWizardPage;
   KitchenCombo: TNewComboBox;
   BarCombo: TNewComboBox;
+  CashierCombo: TNewComboBox;
   PaperCombo: TNewComboBox;
   StatusLabel: TNewStaticText;
 
@@ -237,20 +245,23 @@ end;
 
 procedure LoadPrinters;
 var
-  OutFile, KitchenBefore, BarBefore: String;
+  OutFile, KitchenBefore, BarBefore, CashierBefore: String;
   Lines: TArrayOfString;
   I, Code: Integer;
 begin
   KitchenBefore := SelectedName(KitchenCombo);
   BarBefore := SelectedName(BarCombo);
+  CashierBefore := SelectedName(CashierCombo);
 
   OutFile := ExpandConstant('{tmp}\printers.txt');
   DeleteFile(OutFile);
 
   KitchenCombo.Items.Clear;
   BarCombo.Items.Clear;
+  CashierCombo.Items.Clear;
   KitchenCombo.Items.Add(NoneItem);
   BarCombo.Items.Add(NoneItem);
+  CashierCombo.Items.Add(NoneItem);
 
   if Exec(AgentTemp, '--list-printers --out "' + OutFile + '"', '', SW_HIDE, ewWaitUntilTerminated, Code)
      and (Code = 0) and LoadStringsFromFile(OutFile, Lines) then
@@ -260,11 +271,13 @@ begin
       begin
         KitchenCombo.Items.Add(Lines[I]);
         BarCombo.Items.Add(Lines[I]);
+        CashierCombo.Items.Add(Lines[I]);
       end;
   end;
 
   KitchenCombo.ItemIndex := IndexOfItem(KitchenCombo, KitchenBefore);
   BarCombo.ItemIndex := IndexOfItem(BarCombo, BarBefore);
+  CashierCombo.ItemIndex := IndexOfItem(CashierCombo, CashierBefore);
   PrintersLoaded := True;
 
   if KitchenCombo.Items.Count <= 1 then
@@ -313,6 +326,11 @@ begin
   TestStation(BarCombo, 'bar', 'copa');
 end;
 
+procedure CashierTestClick(Sender: TObject);
+begin
+  TestStation(CashierCombo, 'cashier', 'caixa');
+end;
+
 procedure RefreshClick(Sender: TObject);
 begin
   LoadPrinters;
@@ -349,9 +367,10 @@ var
   Width: Integer;
 begin
   PrinterPage := CreateCustomPage(wpWelcome, 'Impressoras',
-    'Escolha a impressora da cozinha e a da copa e confira com o botão Testar.');
+    'Escolha a impressora da cozinha, da copa e do caixa e confira com o botão Testar.');
   PrinterPage.OnActivate := @PrinterPageActivate;
   Width := PrinterPage.SurfaceWidth;
+  WizardForm.Height := WizardForm.Height + ScaleY(60);
 
   Lbl := TNewStaticText.Create(PrinterPage);
   Lbl.Parent := PrinterPage.Surface;
@@ -379,35 +398,57 @@ begin
   Lbl.Parent := PrinterPage.Surface;
   Lbl.Caption := 'Impressora da COPA:';
   Lbl.Left := 0;
-  Lbl.Top := ScaleY(60);
+  Lbl.Top := ScaleY(56);
 
   BarCombo := TNewComboBox.Create(PrinterPage);
   BarCombo.Parent := PrinterPage.Surface;
   BarCombo.Style := csDropDownList;
   BarCombo.Left := 0;
-  BarCombo.Top := ScaleY(78);
+  BarCombo.Top := ScaleY(74);
   BarCombo.Width := Width - ScaleX(90);
 
   Btn := TNewButton.Create(PrinterPage);
   Btn.Parent := PrinterPage.Surface;
   Btn.Caption := 'Testar';
   Btn.Left := Width - ScaleX(80);
-  Btn.Top := ScaleY(77);
+  Btn.Top := ScaleY(73);
   Btn.Width := ScaleX(80);
   Btn.Height := ScaleY(23);
   Btn.OnClick := @BarTestClick;
 
   Lbl := TNewStaticText.Create(PrinterPage);
   Lbl.Parent := PrinterPage.Surface;
+  Lbl.Caption := 'Impressora do CAIXA (pedido completo com valores):';
+  Lbl.Left := 0;
+  Lbl.Top := ScaleY(112);
+
+  CashierCombo := TNewComboBox.Create(PrinterPage);
+  CashierCombo.Parent := PrinterPage.Surface;
+  CashierCombo.Style := csDropDownList;
+  CashierCombo.Left := 0;
+  CashierCombo.Top := ScaleY(130);
+  CashierCombo.Width := Width - ScaleX(90);
+
+  Btn := TNewButton.Create(PrinterPage);
+  Btn.Parent := PrinterPage.Surface;
+  Btn.Caption := 'Testar';
+  Btn.Left := Width - ScaleX(80);
+  Btn.Top := ScaleY(129);
+  Btn.Width := ScaleX(80);
+  Btn.Height := ScaleY(23);
+  Btn.OnClick := @CashierTestClick;
+
+  Lbl := TNewStaticText.Create(PrinterPage);
+  Lbl.Parent := PrinterPage.Surface;
   Lbl.Caption := 'Largura do papel (usada só nos testes):';
   Lbl.Left := 0;
-  Lbl.Top := ScaleY(120);
+  Lbl.Top := ScaleY(168);
 
   PaperCombo := TNewComboBox.Create(PrinterPage);
   PaperCombo.Parent := PrinterPage.Surface;
   PaperCombo.Style := csDropDownList;
   PaperCombo.Left := 0;
-  PaperCombo.Top := ScaleY(138);
+  PaperCombo.Top := ScaleY(186);
   PaperCombo.Width := ScaleX(160);
   PaperCombo.Items.Add('80 mm');
   PaperCombo.Items.Add('58 mm');
@@ -417,7 +458,7 @@ begin
   Btn.Parent := PrinterPage.Surface;
   Btn.Caption := 'Atualizar lista';
   Btn.Left := ScaleX(180);
-  Btn.Top := ScaleY(137);
+  Btn.Top := ScaleY(185);
   Btn.Width := ScaleX(110);
   Btn.Height := ScaleY(23);
   Btn.OnClick := @RefreshClick;
@@ -427,7 +468,7 @@ begin
   StatusLabel.AutoSize := False;
   StatusLabel.WordWrap := True;
   StatusLabel.Left := 0;
-  StatusLabel.Top := ScaleY(176);
+  StatusLabel.Top := ScaleY(224);
   StatusLabel.Width := Width;
   StatusLabel.Height := ScaleY(32);
   StatusLabel.Caption := '';
@@ -437,7 +478,7 @@ begin
   HintLabel.AutoSize := False;
   HintLabel.WordWrap := True;
   HintLabel.Left := 0;
-  HintLabel.Top := ScaleY(212);
+  HintLabel.Top := ScaleY(260);
   HintLabel.Width := Width;
   HintLabel.Height := ScaleY(48);
   HintLabel.Caption := 'Se a guilhotina não cortar no teste, ative o corte automático nas preferências da impressora no Windows (Configurações > Impressoras).';
@@ -448,9 +489,10 @@ begin
   Result := True;
   if CurPageID = PrinterPage.ID then
   begin
-    if (SelectedName(KitchenCombo) = '') and (SelectedName(BarCombo) = '') then
+    if (SelectedName(KitchenCombo) = '') and (SelectedName(BarCombo) = '')
+       and (SelectedName(CashierCombo) = '') then
     begin
-      MsgBox('Escolha pelo menos uma impressora (cozinha ou copa).', mbInformation, MB_OK);
+      MsgBox('Escolha pelo menos uma impressora (cozinha, copa ou caixa).', mbInformation, MB_OK);
       Result := False;
     end;
   end;
@@ -481,6 +523,7 @@ begin
     DeleteFile(OutFile);
 
     Params := '--write-config --kitchen "' + SelectedName(KitchenCombo) + '" --bar "' + SelectedName(BarCombo)
+      + '" --cashier "' + SelectedName(CashierCombo)
       + '" --origin "' + OriginUrl + '" --out "' + OutFile + '"';
 
     if not Exec(ExpandConstant('{app}\' + AgentName), Params, '', SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then

@@ -1,6 +1,10 @@
 // printer-agent/SambaTicketPrint/Cli.cs
 //
 // CHANGELOG
+// 2026-12-07: Estação do caixa (cashier).
+// - --write-config ganha --cashier <nome>: grava a impressora do caixa (pedido
+//   completo com valores). Nome vazio limpa; o nome precisa existir no Windows.
+// - --test-print aceita --station cashier; o título do teste diz CAIXA.
 // 2026-12-03: Modo de impressão e corte nos comandos.
 // - --write-config ganha --mode raw|driver e --cut <modo> (full, partial,
 //   full-feed, partial-feed, esc-m, none): gravam printMode e cutMode no
@@ -21,11 +25,11 @@
 //     --list-printers --out <arquivo>
 //         1ª linha: impressora padrão do Windows (vazia se não houver);
 //         demais linhas: nome real de cada impressora instalada.
-//     --write-config [--kitchen <nome>] [--bar <nome>] [--origin <https://...>]
-//                    [--mode raw|driver] [--cut <modo>]
+//     --write-config [--kitchen <nome>] [--bar <nome>] [--cashier <nome>]
+//                    [--origin <https://...>] [--mode raw|driver] [--cut <modo>]
 //         grava o config.json. Nome vazio limpa a impressora da estação. O
 //         nome precisa existir no Windows (usa a grafia instalada).
-//     --test-print [--station kitchen|bar|combined] [--printer <nome>]
+//     --test-print [--station kitchen|bar|cashier|combined] [--printer <nome>]
 //                  [--paper 58|80] [--columns <n>] [--mode raw|driver]
 //                  [--cut <modo>]
 //         imprime a comanda de teste. Sem --printer usa a impressora da
@@ -170,6 +174,16 @@ public static class Cli
                 return ExitPrinterNotFound;
             }
             config.BarPrinter = resolved;
+        }
+
+        if (options.TryGetValue("cashier", out var cashier))
+        {
+            if (!ResolvePrinter(cashier, installed, out var resolved))
+            {
+                output.AppendLine($"ERRO printer_not_found: {cashier}");
+                return ExitPrinterNotFound;
+            }
+            config.CashierPrinter = resolved;
         }
 
         if (options.TryGetValue("origin", out var rawOrigin))
@@ -330,6 +344,7 @@ public static class Cli
     private static string StationLabel(string station) => station switch
     {
         Stations.Kitchen => "COZINHA",
+        Stations.Cashier => "CAIXA",
         Stations.Bar => "COPA",
         _ => "COZINHA + COPA",
     };
@@ -373,9 +388,9 @@ public static class Cli
         output.AppendLine("Uso:");
         output.AppendLine("  SambaTicketPrint.exe --version");
         output.AppendLine("  SambaTicketPrint.exe --list-printers --out <arquivo>");
-        output.AppendLine("  SambaTicketPrint.exe --write-config [--kitchen <nome>] [--bar <nome>] [--origin <https://...>] [--mode raw|driver] [--cut <modo>]");
+        output.AppendLine("  SambaTicketPrint.exe --write-config [--kitchen <nome>] [--bar <nome>] [--cashier <nome>] [--origin <https://...>] [--mode raw|driver] [--cut <modo>]");
         output.AppendLine("  Modos de corte: full, partial, full-feed, partial-feed, esc-m, none.");
-        output.AppendLine("  SambaTicketPrint.exe --test-print [--station kitchen|bar|combined] [--printer <nome>] [--paper 58|80] [--columns <n>] [--mode raw|driver] [--cut <modo>]");
+        output.AppendLine("  SambaTicketPrint.exe --test-print [--station kitchen|bar|cashier|combined] [--printer <nome>] [--paper 58|80] [--columns <n>] [--mode raw|driver] [--cut <modo>]");
         output.AppendLine("  Todos aceitam --out <arquivo> para gravar a mensagem.");
     }
 
